@@ -82,11 +82,15 @@ vi-en-grade grade-ab --model-a a.py --model-b b.py --tests fixtures.py --functio
 ```
 
 Both sources pass through the AST gate before execution. Imports default to a
-small standard-library allowlist. Restricted builtin references are rejected
-before aliasing; private attribute access, wildcard imports, and relative imports
-are rejected. Syntax errors and a missing required top-level function block
-execution. Missing annotations, syntactically mutable defaults, and bare
-`except` clauses are diagnostics that do not block runtime checks.
+small standard-library allowlist. Restricted builtin references (`eval`, `exec`,
+`open`, `type`, `object`, `dir`, `memoryview`, and related introspection calls)
+are rejected before aliasing; `object` and `type` remain allowed inside passive
+type annotations. By default (`forbid_string_format=True`), `format`, `.format`,
+and `.format_map` are rejected because format strings can traverse attributes.
+Private attribute access, wildcard imports, and relative imports are rejected.
+Syntax errors and a missing required top-level function block execution. Missing
+annotations, syntactically mutable defaults, and bare `except` clauses are
+diagnostics that do not block runtime checks.
 
 The branch complexity estimate is one plus decisions across the whole module:
 conditionals, conditional expressions, loops, exception handlers, Boolean
@@ -99,20 +103,28 @@ containing them; aliases and arbitrary factories are not resolved.
 
 The child runs with `-I -B -X utf8`, no inherited environment except Windows
 `SYSTEMROOT` when present, no interactive input, and a temporary working directory.
-Candidate and fixture code compile separately, preserving future imports. The
-wrapper catches actual exception types: assertion failures, other exceptions
-(including `SystemExit`), and timeouts have distinct statuses. Each output stream
-retains at most 4,000 bytes while excess output is drained; `output_truncated`
-indicates truncation. A timeout diagnostic can extend the returned stderr text.
-Invalid UTF-8 output is replaced during decoding. Durations include process and
-temporary-file overhead and are not benchmarks.
+The runner builds a restricted `__builtins__` allowlist with a module-filtering
+`__import__` hook, executes `candidate.py` and `fixtures.py` in separate
+namespaces (exporting only non-dunder symbols), and on POSIX applies `setrlimit`
+soft caps (`RLIMIT_CPU`, `RLIMIT_FSIZE`, and `RLIMIT_AS` from `memory_limit_mb`,
+default `256`). Timeouts terminate the child process group (`os.killpg` on POSIX,
+`taskkill /T /F` on Windows). Candidate and fixture code compile separately,
+preserving future imports. The wrapper catches actual exception types: assertion
+failures, other exceptions (including `SystemExit`), and timeouts have distinct
+statuses. Each output stream retains at most 4,000 bytes while excess output is
+drained; `output_truncated` indicates truncation. A timeout diagnostic can
+extend the returned stderr text. Invalid UTF-8 output is replaced during
+decoding. Durations include process and temporary-file overhead and are not
+benchmarks.
 
 Runtime pass means that the fixture program completed without an exception.
-Fixtures must contain meaningful assertions. Candidate globals are visible to
-fixtures; this is not a tamper-resistant evaluation protocol. The AST gate cannot
-prove Python code safe, and the subprocess has no OS filesystem, network, memory,
-or descendant-process isolation. See [the security boundary](../SECURITY.md).
-The [Python interpreter documentation](https://docs.python.org/3.13/using/cmdline.html#cmdoption-I)
+Fixtures must contain meaningful assertions. Public candidate globals are
+exported to fixtures, though dunder attributes and `__builtins__` are isolated;
+this is still not a tamper-resistant evaluation protocol. The AST gate and
+restricted runner cannot prove Python code safe, and the subprocess has no OS
+filesystem, network, or cgroup PID isolation. See
+[the security boundary](../SECURITY.md). The
+[Python interpreter documentation](https://docs.python.org/3.13/using/cmdline.html#cmdoption-I)
 describes isolated import behavior, which is distinct from OS sandboxing.
 
 Ranking first compares runtime pass/fail. When both pass, fewer static diagnostics

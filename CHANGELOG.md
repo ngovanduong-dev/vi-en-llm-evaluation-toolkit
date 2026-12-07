@@ -9,10 +9,23 @@ The project does not yet have a tagged release history.
 
 ### Fixed
 
+- `check_python_syntax` and `validate_json_text` handle `ValueError` (null bytes)
+  and `RecursionError` as structured invalid results instead of crashing callers.
+- AST policy blocks `type`, `object`, `dir`, `memoryview`, `format`, `.format`,
+  and `.format_map` outside passive type annotations.
+- Sandbox runner restricts `__builtins__`, filters imports to the policy
+  allowlist, separates candidate and fixture namespaces, sets POSIX `setrlimit`
+  soft caps (`memory_limit_mb=256`), and terminates the child process group on
+  timeout.
 - Human-readable comparison diagnostics escape characters unsupported by stdout
   instead of raising `UnicodeEncodeError`, including ASCII and CP1252 redirects.
 
 ### Added
+
+- Deterministic verification and calibration CLI (`vi-en-grade`) covering IFEval
+  response constraints, AST-gated Python fixture comparisons, Cohen's/Fleiss'
+  kappa, and position-swap bias checks.
+- Windows CI job (`windows-latest`, Python 3.12) in the quality workflow.
 
 - An evaluator agreement inspector (`vi-en-compare` and Python API) with strict
   input validation, pair-identity joins, missing-coverage reporting, nominal
