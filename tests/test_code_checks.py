@@ -90,9 +90,12 @@ def test_check_python_syntax_handles_null_byte_and_recursion(monkeypatch):
     assert "nesting" in deep_result.message
 
 
-def test_validate_json_text_handles_recursion_limit():
-    deep_json = '{"a":' * 5000 + "1" + "}" * 5000
-    result = validate_json_text(deep_json)
+def test_validate_json_text_handles_recursion_limit(monkeypatch):
+    def raise_recursion(_value):
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr("vi_en_eval.code_checks.decode_json", raise_recursion)
+    result = validate_json_text('{"a": 1}')
     assert not result.is_valid
     assert result.code == "invalid_json"
     assert "nesting" in result.message

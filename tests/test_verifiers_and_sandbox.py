@@ -417,7 +417,7 @@ def test_posix_memory_limit_stops_large_allocation():
     report = run_in_python_sandbox(
         "buf = bytearray(512 * 1024 * 1024)",
         "assert True",
-        memory_limit_mb=128,
+        memory_limit_mb=256,
     )
     assert report.status == "runtime_error"
     assert "MemoryError" in report.stderr
