@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 import unicodedata
 
 import pytest
@@ -138,12 +139,29 @@ def test_ifeval_no_checks_and_boundary_lengths():
         "from math import __dict__",
         "getattr(1, 'real')",
         "import math; math.open('x')",
+        "type(1)",
+        "dir()",
+        "object()",
+        "memoryview(b'a')",
+        "format(1)",
+        "'{0.__class__}'.format(1)",
+        "'{x.__class__}'.format_map({'x': 1})",
     ],
 )
 def test_ast_gate_rejects_restricted_references(source):
     report = analyze_python_ast(source)
     assert not report.is_safe_to_execute
     assert any(i.category == "security_violation" for i in report.issues)
+
+
+def test_ast_allows_object_and_type_in_annotations_and_optional_format():
+    annotated = "def f(x: object, y: type[int]) -> object:\n    z: object = x\n    return z\n"
+    assert analyze_python_ast(annotated).passed_all_checks
+    formatted = "def f(name: str) -> str:\n    return 'hi {}'.format(name)\n"
+    assert not analyze_python_ast(formatted).is_safe_to_execute
+    assert analyze_python_ast(
+        formatted, ASTAnalysisPolicy(forbid_string_format=False)
+    ).passed_all_checks
 
 
 @pytest.mark.parametrize("source", ["def broken(:", "return 1", "break", "\0"])
@@ -357,3 +375,49 @@ def test_existing_reviewed_iterable_and_dedup_counterexamples():
         source_b = prelude + inspect.getsource(b).replace(b.__name__, "solve")
         report = compare_code_candidates_ab(source_a, source_b, fixtures)
         assert report.winner == "model_b", report
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "open('x.txt', 'w')",
+        "eval('1 + 1')",
+        "getattr(1, 'real')",
+        "type(1)",
+    ],
+)
+def test_runtime_runner_blocks_restricted_builtins_even_with_open_ast(snippet):
+    permissive = ASTAnalysisPolicy(banned_builtins=frozenset())
+    report = run_in_python_sandbox(snippet, "assert True", permissive)
+    assert report.status == "runtime_error"
+    assert "NameError" in report.stderr
+
+
+def test_candidate_and_fixture_namespaces_are_separated():
+    candidate = (
+        "def check_isolated() -> str:\n"
+        "    try:\n"
+        "        return fixture_only\n"
+        "    except NameError:\n"
+        "        return 'isolated'\n"
+    )
+    fixture = "fixture_only = 'leaked'\nassert check_isolated() == 'isolated'\n"
+    report = run_in_python_sandbox(candidate, fixture)
+    assert report.passed, report.stderr
+
+
+@pytest.mark.parametrize("limit", [0, -1])
+def test_invalid_memory_limit_raises(limit):
+    with pytest.raises(ValueError, match="memory_limit_mb"):
+        run_in_python_sandbox("pass", "assert True", memory_limit_mb=limit)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="RLIMIT_AS requires POSIX resource module")
+def test_posix_memory_limit_stops_large_allocation():
+    report = run_in_python_sandbox(
+        "buf = bytearray(512 * 1024 * 1024)",
+        "assert True",
+        memory_limit_mb=256,
+    )
+    assert report.status == "runtime_error"
+    assert "MemoryError" in report.stderr

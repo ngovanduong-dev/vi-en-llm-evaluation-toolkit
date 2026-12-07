@@ -46,6 +46,32 @@ jobs:
           path: coverage.xml
           if-no-files-found: ignore
 
+  tests-windows:
+    name: tests (Windows, Python 3.12)
+    runs-on: windows-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install package and development dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: Run tests and strict type checks
+        run: |
+          python -m pytest
+          mypy --strict src
+
   lint:
     runs-on: ubuntu-latest
     timeout-minutes: 10

@@ -46,6 +46,18 @@ def check_python_syntax(source: str) -> CheckResult:
             line_number=exc.lineno,
             column=exc.offset,
         )
+    except ValueError as exc:
+        return CheckResult(
+            is_valid=False,
+            code="python_syntax_error",
+            message=f"Python syntax error: {exc}.",
+        )
+    except RecursionError:
+        return CheckResult(
+            is_valid=False,
+            code="python_syntax_error",
+            message="Python syntax error: expression nesting exceeds parser limit.",
+        )
 
     return CheckResult(
         is_valid=True,
@@ -61,6 +73,12 @@ def validate_json_text(value: str) -> CheckResult:
         decode_json(value)
     except JsonPolicyError as exc:
         return CheckResult(is_valid=False, code=exc.code, message=str(exc))
+    except RecursionError:
+        return CheckResult(
+            is_valid=False,
+            code="invalid_json",
+            message="Invalid JSON: nesting exceeds parser limit.",
+        )
     except json.JSONDecodeError as exc:
         return CheckResult(
             is_valid=False,

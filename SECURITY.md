@@ -7,12 +7,16 @@ content. The separate `vi-en-grade grade-ab` command and `run_in_python_sandbox`
 API execute explicitly supplied Python source and fixtures in a child process.
 Use this capability only for reviewed code in a disposable environment.
 
-The AST policy, clean environment, temporary working directory, bounded output,
-and timeout reduce accidental exposure and runaway execution. They do **not**
-provide an OS security boundary. The child retains the host account's filesystem
-and network permissions, and there are no memory, disk, CPU, or descendant-process
-quotas. Python introspection and allowed library behavior cannot be secured by
-this syntactic gate. Custom policies can further weaken the restrictions.
+The AST policy, restricted `__builtins__` allowlist, module-filtering import hook,
+separated candidate/fixture namespaces, clean environment, temporary working
+directory, bounded output, process-group timeout cleanup, and POSIX
+`setrlimit` soft caps (`RLIMIT_CPU`, `RLIMIT_FSIZE`, `RLIMIT_AS`) reduce
+accidental exposure and runaway execution. They do **not** provide an OS or
+container security boundary. The child retains the host account's filesystem and
+network permissions, Windows does not enforce `setrlimit` memory caps, and there
+are no cgroup PID quotas. Python introspection and allowed library behavior
+cannot be secured by this gate alone. Custom policies can further weaken the
+restrictions.
 
 Adversarial or unreviewed generated code requires external isolation with
 restricted filesystem mounts, disabled network access, resource limits, and
