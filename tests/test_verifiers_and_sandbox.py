@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 import unicodedata
 
 import pytest
@@ -374,3 +375,49 @@ def test_existing_reviewed_iterable_and_dedup_counterexamples():
         source_b = prelude + inspect.getsource(b).replace(b.__name__, "solve")
         report = compare_code_candidates_ab(source_a, source_b, fixtures)
         assert report.winner == "model_b", report
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "open('x.txt', 'w')",
+        "eval('1 + 1')",
+        "getattr(1, 'real')",
+        "type(1)",
+    ],
+)
+def test_runtime_runner_blocks_restricted_builtins_even_with_open_ast(snippet):
+    permissive = ASTAnalysisPolicy(banned_builtins=frozenset())
+    report = run_in_python_sandbox(snippet, "assert True", permissive)
+    assert report.status == "runtime_error"
+    assert "NameError" in report.stderr
+
+
+def test_candidate_and_fixture_namespaces_are_separated():
+    candidate = (
+        "def check_isolated() -> str:\n"
+        "    try:\n"
+        "        return fixture_only\n"
+        "    except NameError:\n"
+        "        return 'isolated'\n"
+    )
+    fixture = "fixture_only = 'leaked'\nassert check_isolated() == 'isolated'\n"
+    report = run_in_python_sandbox(candidate, fixture)
+    assert report.passed, report.stderr
+
+
+@pytest.mark.parametrize("limit", [0, -1])
+def test_invalid_memory_limit_raises(limit):
+    with pytest.raises(ValueError, match="memory_limit_mb"):
+        run_in_python_sandbox("pass", "assert True", memory_limit_mb=limit)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="RLIMIT_AS requires POSIX resource module")
+def test_posix_memory_limit_stops_large_allocation():
+    report = run_in_python_sandbox(
+        "buf = bytearray(512 * 1024 * 1024)",
+        "assert True",
+        memory_limit_mb=128,
+    )
+    assert report.status == "runtime_error"
+    assert "MemoryError" in report.stderr

@@ -6,8 +6,11 @@ externally managed container or VM with filesystem, network, and resource limits
 
 from __future__ import annotations
 
+import json
 import math
 import os
+import shutil
+import signal
 
 # Separate interpreter is the execution mechanism.
 import subprocess  # nosec B404
@@ -26,14 +29,132 @@ Status = Literal["passed", "blocked_by_ast", "assertion_failed", "runtime_error"
 Winner = Literal["model_a", "model_b", "tie_both_pass", "tie_both_fail"]
 _OUTPUT_LIMIT = 4000
 _RUNNER = """import builtins
+import json
+import math
 import traceback
 from pathlib import Path
 
 try:
-    namespace = {"__builtins__": dict(vars(builtins)), "__name__": "candidate"}
-    exec(compile(Path("candidate.py").read_text(encoding="utf-8"), "candidate.py", "exec"), namespace)
-    namespace["__builtins__"] = dict(vars(builtins))
-    exec(compile(Path("fixtures.py").read_text(encoding="utf-8"), "fixtures.py", "exec"), namespace)
+    import resource
+except ImportError:
+    resource = None
+
+_SAFE_BUILTIN_NAMES = (
+    "abs",
+    "all",
+    "any",
+    "ascii",
+    "bin",
+    "bool",
+    "bytearray",
+    "bytes",
+    "callable",
+    "chr",
+    "classmethod",
+    "complex",
+    "dict",
+    "divmod",
+    "enumerate",
+    "filter",
+    "float",
+    "frozenset",
+    "hash",
+    "hex",
+    "int",
+    "isinstance",
+    "issubclass",
+    "iter",
+    "len",
+    "list",
+    "map",
+    "max",
+    "min",
+    "next",
+    "oct",
+    "ord",
+    "pow",
+    "print",
+    "property",
+    "range",
+    "repr",
+    "reversed",
+    "round",
+    "set",
+    "slice",
+    "sorted",
+    "staticmethod",
+    "str",
+    "sum",
+    "super",
+    "tuple",
+    "zip",
+    "__build_class__",
+    "None",
+    "True",
+    "False",
+    "NotImplemented",
+    "Ellipsis",
+)
+
+
+def _apply_posix_limits(timeout_seconds: float, memory_limit_mb: int | None) -> None:
+    if resource is None or not hasattr(resource, "setrlimit"):
+        return
+    limits = [
+        (getattr(resource, "RLIMIT_CPU", None), math.ceil(timeout_seconds) + 1),
+        (getattr(resource, "RLIMIT_FSIZE", None), _FSIZE_LIMIT_BYTES),
+    ]
+    if memory_limit_mb is not None:
+        limits.append((getattr(resource, "RLIMIT_AS", None), memory_limit_mb * 1024 * 1024))
+    for limit_kind, requested in limits:
+        if limit_kind is None:
+            continue
+        try:
+            _, hard = resource.getrlimit(limit_kind)
+            soft = requested if hard == resource.RLIM_INFINITY else min(requested, hard)
+            resource.setrlimit(limit_kind, (soft, hard))
+        except (ValueError, OSError):
+            pass
+
+
+def _build_safe_builtins(allowed_modules: frozenset[str]) -> dict[str, object]:
+    safe: dict[str, object] = {}
+    for name in _SAFE_BUILTIN_NAMES:
+        if hasattr(builtins, name):
+            safe[name] = getattr(builtins, name)
+    for name, obj in vars(builtins).items():
+        if isinstance(obj, type) and issubclass(obj, BaseException):
+            safe[name] = obj
+
+    def _restricted_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if level != 0:
+            raise ImportError("Relative imports are not allowed")
+        root = name.split(".")[0]
+        if root not in allowed_modules:
+            raise ImportError(f"Import of '{name}' is not allowed")
+        return builtins.__import__(name, globals, locals, fromlist, level)
+
+    safe["__import__"] = _restricted_import
+    return safe
+
+
+_FSIZE_LIMIT_BYTES = 1024 * 1024
+
+try:
+    config = json.loads(Path("config.json").read_text(encoding="utf-8"))
+    candidate_src = Path("candidate.py").read_text(encoding="utf-8")
+    fixtures_src = Path("fixtures.py").read_text(encoding="utf-8")
+    allowed = frozenset(config["allowed_modules"])
+    safe_builtins = _build_safe_builtins(allowed)
+    _apply_posix_limits(config["timeout_seconds"], config["memory_limit_mb"])
+
+    candidate_ns = {"__builtins__": dict(safe_builtins), "__name__": "candidate"}
+    exec(compile(candidate_src, "candidate.py", "exec"), candidate_ns)
+
+    # Export only public candidate definitions so tampered dunders cannot affect fixtures.
+    exported = {k: v for k, v in candidate_ns.items() if not k.startswith("__")}
+    fixture_ns = {**exported, "__builtins__": dict(safe_builtins), "__name__": "fixtures"}
+    exec(compile(fixtures_src, "fixtures.py", "exec"), fixture_ns)
 except AssertionError:
     traceback.print_exc()
     raise SystemExit(11)
@@ -85,19 +206,53 @@ class _Capture:
         return self.data.decode("utf-8", errors="replace")
 
 
-def _execute(directory: str, timeout: float) -> tuple[Status, int | None, str, str, bool]:
-    stdout, stderr = _Capture(), _Capture()
-    # -I ignores PYTHON* variables; -X utf8 selects the child's encoding explicitly.
-    environment = {key: os.environ[key] for key in ("SYSTEMROOT",) if key in os.environ}
-    # Fixed interpreter, no shell; reviewed code only.
-    with subprocess.Popen(  # nosec B603
-        [sys.executable, "-I", "-B", "-X", "utf8", "runner.py"],
+def _spawn_runner(directory: str, environment: dict[str, str]) -> subprocess.Popen[bytes]:
+    command = [sys.executable, "-I", "-B", "-X", "utf8", "runner.py"]
+    if sys.platform == "win32":
+        return subprocess.Popen(  # nosec B603
+            command,
+            cwd=directory,
+            env=environment,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
+        )
+    return subprocess.Popen(  # nosec B603
+        command,
         cwd=directory,
         env=environment,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-    ) as process:
+        start_new_session=True,
+    )
+
+
+def _terminate_process_tree(process: subprocess.Popen[bytes]) -> None:
+    if sys.platform == "win32":
+        taskkill = shutil.which("taskkill")
+        if taskkill is not None:
+            subprocess.run(  # nosec B603
+                [taskkill, "/PID", str(process.pid), "/T", "/F"],
+                check=False,
+                capture_output=True,
+            )
+        if process.poll() is None:
+            process.kill()
+        return
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except OSError:
+        process.kill()
+
+
+def _execute(directory: str, timeout: float) -> tuple[Status, int | None, str, str, bool]:
+    stdout, stderr = _Capture(), _Capture()
+    # -I ignores PYTHON* variables; -X utf8 selects the child's encoding explicitly.
+    environment = {key: os.environ[key] for key in ("SYSTEMROOT",) if key in os.environ}
+    # Fixed interpreter, no shell; reviewed code only.
+    with _spawn_runner(directory, environment) as process:
         if process.stdout is None or process.stderr is None:
             raise RuntimeError("Failed to open execution pipes")
         readers = [
@@ -113,7 +268,7 @@ def _execute(directory: str, timeout: float) -> tuple[Status, int | None, str, s
                 "passed" if code == 0 else "assertion_failed" if code == 11 else "runtime_error"
             )
         except subprocess.TimeoutExpired:
-            process.kill()
+            _terminate_process_tree(process)
             process.wait()
             code, status = None, "timeout"
         for reader in readers:
@@ -129,16 +284,18 @@ def run_in_python_sandbox(
     test_harness_code: str,
     policy: ASTAnalysisPolicy | None = None,
     timeout_seconds: float = 2.5,
+    memory_limit_mb: int | None = 256,
 ) -> SandboxExecutionResult:
     """Gate both sources, then run reviewed code and fixtures with a wall-clock timeout."""
     if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
         raise ValueError("timeout_seconds must be finite and positive")
+    if memory_limit_mb is not None and memory_limit_mb <= 0:
+        raise ValueError("memory_limit_mb must be positive when set")
     if not test_harness_code.strip():
         raise ValueError("The test harness must not be blank")
-    report = analyze_python_ast(candidate_code, policy)
-    fixture_policy = (policy or ASTAnalysisPolicy()).model_copy(
-        update={"require_function_name": None}
-    )
+    active_policy = policy or ASTAnalysisPolicy()
+    report = analyze_python_ast(candidate_code, active_policy)
+    fixture_policy = active_policy.model_copy(update={"require_function_name": None})
     fixtures = analyze_python_ast(test_harness_code, fixture_policy)
     if not report.is_safe_to_execute or not fixtures.is_safe_to_execute:
         messages = [
@@ -156,10 +313,19 @@ def run_in_python_sandbox(
             stderr="Execution blocked by AST policy: " + "; ".join(messages),
             ast_report=report,
         )
+    allowed_modules = sorted(active_policy.allowed_modules - active_policy.banned_modules)
+    config_payload = json.dumps(
+        {
+            "allowed_modules": allowed_modules,
+            "timeout_seconds": timeout_seconds,
+            "memory_limit_mb": memory_limit_mb,
+        }
+    )
     start = time.perf_counter_ns()
     try:
         with tempfile.TemporaryDirectory(prefix="vi_en_eval_") as directory:
             for name, code in (
+                ("config.json", config_payload),
                 ("runner.py", _RUNNER),
                 ("candidate.py", candidate_code),
                 ("fixtures.py", test_harness_code),
@@ -192,10 +358,15 @@ def compare_code_candidates_ab(
     counterexample_test_code: str,
     policy: ASTAnalysisPolicy | None = None,
     timeout_seconds: float = 2.5,
+    memory_limit_mb: int | None = 256,
 ) -> PairwiseCodeComparisonReport:
     """Compare fixture results; elapsed time is evidence only, never a ranking input."""
-    a = run_in_python_sandbox(model_a_code, counterexample_test_code, policy, timeout_seconds)
-    b = run_in_python_sandbox(model_b_code, counterexample_test_code, policy, timeout_seconds)
+    a = run_in_python_sandbox(
+        model_a_code, counterexample_test_code, policy, timeout_seconds, memory_limit_mb
+    )
+    b = run_in_python_sandbox(
+        model_b_code, counterexample_test_code, policy, timeout_seconds, memory_limit_mb
+    )
     winner: Winner
     if a.passed != b.passed:
         winner = "model_a" if a.passed else "model_b"
