@@ -24,12 +24,17 @@ DEFAULT_BANNED_BUILTINS = frozenset(
         "globals",
         "locals",
         "vars",
+        "dir",
+        "type",
+        "object",
+        "memoryview",
         "breakpoint",
         "help",
         "exit",
         "quit",
     }
 )
+_ANNOTATION_SAFE_BUILTINS = frozenset({"object", "type"})
 DEFAULT_ALLOWED_MODULES = frozenset(
     {
         "math",
@@ -60,6 +65,7 @@ class ASTAnalysisPolicy(BaseModel):
     require_type_annotations: bool = True
     forbid_mutable_default_args: bool = True
     forbid_bare_except: bool = True
+    forbid_string_format: bool = True
 
 
 class ASTIssue(BaseModel):
@@ -103,6 +109,30 @@ def _branches(node: ast.AST) -> int:
             not isinstance(node.pattern, ast.MatchAs) or node.pattern.pattern is not None
         ) + int(node.guard is not None)
     return 0
+
+
+def _annotation_name_ids(tree: ast.AST) -> set[int]:
+    """Collect ast.Name object ids inside type annotations so passive type hints remain allowed."""
+    ids: set[int] = set()
+    annotation_roots: list[ast.AST] = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if node.returns is not None:
+                annotation_roots.append(node.returns)
+            args = [
+                *node.args.posonlyargs,
+                *node.args.args,
+                *node.args.kwonlyargs,
+                *(arg for arg in (node.args.vararg, node.args.kwarg) if arg is not None),
+            ]
+            annotation_roots.extend(arg.annotation for arg in args if arg.annotation is not None)
+        elif isinstance(node, ast.AnnAssign):
+            annotation_roots.append(node.annotation)
+    for root in annotation_roots:
+        for child in ast.walk(root):
+            if isinstance(child, ast.Name):
+                ids.add(id(child))
+    return ids
 
 
 def analyze_python_ast(
@@ -152,6 +182,7 @@ def analyze_python_ast(
     top_level = {
         node.name for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
     }
+    annotation_names = _annotation_name_ids(tree)
     complexity = 1
     for node in ast.walk(tree):
         complexity += _branches(node)
@@ -181,14 +212,29 @@ def analyze_python_ast(
                         or alias.name in active.banned_builtins
                     ):
                         add(node, "security_violation", f"Restricted import member '{alias.name}'.")
-        if isinstance(node, ast.Name) and (
-            node.id in active.banned_builtins or node.id.startswith("__")
-        ):
-            add(node, "security_violation", f"Reference to restricted name '{node.id}'.")
-        if isinstance(node, ast.Attribute) and (
-            node.attr.startswith("_") or node.attr in active.banned_builtins
-        ):
-            add(node, "security_violation", f"Reference to restricted attribute '{node.attr}'.")
+        if isinstance(node, ast.Name):
+            in_safe_annotation = (
+                id(node) in annotation_names and node.id in _ANNOTATION_SAFE_BUILTINS
+            )
+            if not in_safe_annotation and (
+                node.id in active.banned_builtins or node.id.startswith("__")
+            ):
+                add(node, "security_violation", f"Reference to restricted name '{node.id}'.")
+            elif active.forbid_string_format and node.id == "format":
+                add(
+                    node,
+                    "security_violation",
+                    "Reference to restricted name 'format'; string formatting can inspect attributes.",
+                )
+        if isinstance(node, ast.Attribute):
+            if node.attr.startswith("_") or node.attr in active.banned_builtins:
+                add(node, "security_violation", f"Reference to restricted attribute '{node.attr}'.")
+            elif active.forbid_string_format and node.attr in {"format", "format_map"}:
+                add(
+                    node,
+                    "security_violation",
+                    f"Attribute '{node.attr}' is forbidden because format strings can traverse object attributes.",
+                )
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             arguments = [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]
             arguments += [arg for arg in (node.args.vararg, node.args.kwarg) if arg is not None]

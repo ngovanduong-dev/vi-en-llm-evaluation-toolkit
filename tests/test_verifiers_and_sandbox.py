@@ -138,12 +138,29 @@ def test_ifeval_no_checks_and_boundary_lengths():
         "from math import __dict__",
         "getattr(1, 'real')",
         "import math; math.open('x')",
+        "type(1)",
+        "dir()",
+        "object()",
+        "memoryview(b'a')",
+        "format(1)",
+        "'{0.__class__}'.format(1)",
+        "'{x.__class__}'.format_map({'x': 1})",
     ],
 )
 def test_ast_gate_rejects_restricted_references(source):
     report = analyze_python_ast(source)
     assert not report.is_safe_to_execute
     assert any(i.category == "security_violation" for i in report.issues)
+
+
+def test_ast_allows_object_and_type_in_annotations_and_optional_format():
+    annotated = "def f(x: object, y: type[int]) -> object:\n    z: object = x\n    return z\n"
+    assert analyze_python_ast(annotated).passed_all_checks
+    formatted = "def f(name: str) -> str:\n    return 'hi {}'.format(name)\n"
+    assert not analyze_python_ast(formatted).is_safe_to_execute
+    assert analyze_python_ast(
+        formatted, ASTAnalysisPolicy(forbid_string_format=False)
+    ).passed_all_checks
 
 
 @pytest.mark.parametrize("source", ["def broken(:", "return 1", "break", "\0"])

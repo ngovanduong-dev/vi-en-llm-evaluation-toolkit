@@ -65,3 +65,34 @@ def test_coding_review_checklist_contains_expected_items():
     assert "Syntax error" in CODING_REVIEW_CHECKLIST
     assert "Unsupported library/function claim" in CODING_REVIEW_CHECKLIST
     assert "Invalid JSON output" in CODING_REVIEW_CHECKLIST
+
+
+def test_check_python_syntax_handles_null_byte_and_recursion(monkeypatch):
+    null_result = check_python_syntax("x = 1\0")
+    assert not null_result.is_valid
+    assert null_result.code == "python_syntax_error"
+
+    def raise_value_error(_source):
+        raise ValueError("source code string cannot contain null bytes")
+
+    monkeypatch.setattr("vi_en_eval.code_checks.ast.parse", raise_value_error)
+    value_result = check_python_syntax("x = 1")
+    assert not value_result.is_valid
+    assert value_result.code == "python_syntax_error"
+
+    def raise_recursion(_source):
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr("vi_en_eval.code_checks.ast.parse", raise_recursion)
+    deep_result = check_python_syntax("x = 1")
+    assert not deep_result.is_valid
+    assert deep_result.code == "python_syntax_error"
+    assert "nesting" in deep_result.message
+
+
+def test_validate_json_text_handles_recursion_limit():
+    deep_json = '{"a":' * 5000 + "1" + "}" * 5000
+    result = validate_json_text(deep_json)
+    assert not result.is_valid
+    assert result.code == "invalid_json"
+    assert "nesting" in result.message
