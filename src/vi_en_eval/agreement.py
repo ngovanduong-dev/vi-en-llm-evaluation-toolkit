@@ -10,6 +10,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from vi_en_eval.calibration.iaa_metrics import _compute_cohens_kappa_core
 from vi_en_eval.technical_dataset import (
     TechnicalDataset,
     TechnicalDatasetLoadResult,
@@ -145,27 +146,13 @@ def _compare_validated(
         _matched_record(by_pair_a[p], by_pair_b[p], include_rationales=include_rationales)
         for p in matched_ids
     ]
+    labels_a = [by_pair_a[pair_id].winner for pair_id in matched_ids]
+    labels_b = [by_pair_b[pair_id].winner for pair_id in matched_ids]
     matrix = [[0 for _ in LABELS] for _ in LABELS]
-    for pair_id in matched_ids:
-        matrix[LABELS.index(by_pair_a[pair_id].winner)][
-            LABELS.index(by_pair_b[pair_id].winner)
-        ] += 1
-    n = len(matched)
-    agreements = sum(matrix[i][i] for i in range(3))
-    row_totals = [sum(row) for row in matrix]
-    column_totals = [sum(row[i] for row in matrix) for i in range(3)]
-    expected_numerator = sum(row_totals[i] * column_totals[i] for i in range(3))
-    # Integer arithmetic identifies degenerate marginals exactly and avoids
-    # cancellation in (observed - expected) / (1 - expected).
-    kappa_denominator = n * n - expected_numerator
-    kappa = (n * agreements - expected_numerator) / kappa_denominator if kappa_denominator else None
-    undefined_reason = (
-        "no_matched_pairs"
-        if n == 0
-        else "expected_agreement_is_one"
-        if not kappa_denominator
-        else None
-    )
+    for label_a, label_b in zip(labels_a, labels_b, strict=True):
+        matrix[LABELS.index(label_a)][LABELS.index(label_b)] += 1
+    kappa_core = _compute_cohens_kappa_core(labels_a, labels_b)
+    n = kappa_core.sample_size
     score_matches = sum(record["scores_agree"] for record in matched)
     return {
         "coverage": {
@@ -187,12 +174,12 @@ def _compare_validated(
             "columns": "evaluator_b",
             "confusion_matrix": matrix,
             "matched_pairs": n,
-            "agreements": agreements,
-            "disagreements": n - agreements,
-            "observed_agreement": _ratio(agreements, n),
-            "expected_agreement": _ratio(expected_numerator, n * n),
-            "cohens_kappa": kappa,
-            "kappa_undefined_reason": undefined_reason,
+            "agreements": kappa_core.agreements,
+            "disagreements": n - kappa_core.agreements,
+            "observed_agreement": kappa_core.observed_agreement,
+            "expected_agreement": kappa_core.expected_agreement,
+            "cohens_kappa": kappa_core.kappa,
+            "kappa_undefined_reason": kappa_core.undefined_reason,
         },
         "rubric_score_agreement": {
             "matched_pairs": n,
