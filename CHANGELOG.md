@@ -9,6 +9,10 @@ The project does not yet have a tagged release history.
 
 ### Fixed
 
+- `jsonl_validator` reads `id` from the validated Pydantic model rather than the
+  raw decoded dictionary, keeping normalized IDs consistent during duplicate checks.
+- `ifeval` replaces the `DOTALL` code-fence regex with a linear-time line scanner
+  so long responses with unclosed fences cannot trigger regex backtracking.
 - `check_python_syntax` and `validate_json_text` handle `ValueError` (null bytes)
   and `RecursionError` as structured invalid results instead of crashing callers.
 - AST policy blocks `type`, `object`, `dir`, `memoryview`, `format`, `.format`,
@@ -22,6 +26,12 @@ The project does not yet have a tagged release history.
 
 ### Added
 
+- Opt-in `--non-empty` flag (`allow_empty=False` in Python) for `vi-en-eval` to
+  reject zero-line JSONL files without breaking the default validation contract.
+- Vietnamese-oriented `ifeval` options: `word_count_mode` (`unicode_word`,
+  `hyphen_preserving`, `whitespace_syllable`), `vietnamese_tone_style`
+  (`old`/`new`/`consistent`), `forbid_mixed_script_homoglyphs`, and
+  `forbid_zero_width_chars`.
 - Deterministic verification and calibration CLI (`vi-en-grade`) covering IFEval
   response constraints, AST-gated Python fixture comparisons, Cohen's/Fleiss'
   kappa, and position-swap bias checks.
@@ -43,6 +53,8 @@ The project does not yet have a tagged release history.
 
 ### Changed
 
+- Shared the integer-arithmetic Cohen's kappa core between `iaa_metrics` and
+  `agreement`.
 - Protected private and local evaluation material through ignored data and
   artifact directories.
 - Migrated production modules from `src.*` imports to the installable
