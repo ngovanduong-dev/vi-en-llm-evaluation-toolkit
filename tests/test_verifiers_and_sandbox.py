@@ -421,3 +421,118 @@ def test_posix_memory_limit_stops_large_allocation():
     )
     assert report.status == "runtime_error"
     assert "MemoryError" in report.stderr
+
+
+def test_ifeval_linear_fence_scanner_handles_unclosed_fences_and_table_boundaries():
+    unclosed = "```json\n" * 2000 + "- bullet one\n"
+    report = verify_instruction_following(
+        unclosed,
+        IFEvalConstraintSpec(require_unicode_nfc=False, exact_bullet_count=1),
+    )
+    assert report.passed
+
+    split_table = "| Col A | Col B |\n```\ncode\n```\n| --- | --- |\n| 1 | 2 |"
+    table_report = verify_instruction_following(
+        split_table,
+        IFEvalConstraintSpec(require_unicode_nfc=False, require_markdown_table=True),
+    )
+    assert not table_report.passed
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected_count"),
+    [
+        ("unicode_word", 6),
+        ("hyphen_preserving", 4),
+        ("whitespace_syllable", 4),
+    ],
+)
+def test_ifeval_word_count_modes(mode, expected_count):
+    text = "Đà Nẵng — vi-en UTF-8!"
+    report = verify_instruction_following(
+        text,
+        IFEvalConstraintSpec(
+            require_unicode_nfc=False,
+            word_count_mode=mode,
+            min_words=expected_count,
+            max_words=expected_count,
+        ),
+    )
+    assert report.passed
+    assert report.word_count == expected_count
+
+
+def test_ifeval_vietnamese_tone_style_checks_and_exclusions():
+    old_text = "Hòa bình, thủy lợi, khỏe mạnh, ủy ban, òa khóc, a."
+    new_text = "Hoà bình, thuỷ lợi, khoẻ mạnh, uỷ ban, oà khóc."
+    mixed_text = "Hòa bình và thuỷ lợi."
+    exclusions = "quý, quà, toán, ngoài, chuyển, khuya"
+
+    assert verify_instruction_following(
+        f"{old_text} {exclusions}",
+        IFEvalConstraintSpec(vietnamese_tone_style="consistent"),
+    ).passed
+    assert verify_instruction_following(
+        old_text, IFEvalConstraintSpec(vietnamese_tone_style="old")
+    ).passed
+    assert verify_instruction_following(
+        new_text, IFEvalConstraintSpec(vietnamese_tone_style="new")
+    ).passed
+
+    mixed_report = verify_instruction_following(
+        mixed_text, IFEvalConstraintSpec(vietnamese_tone_style="consistent")
+    )
+    assert not mixed_report.passed
+    assert mixed_report.violations[0].constraint_name == "vietnamese_tone_style"
+
+    wrong_old = verify_instruction_following(
+        new_text, IFEvalConstraintSpec(vietnamese_tone_style="old")
+    )
+    assert not wrong_old.passed
+    assert wrong_old.violations[0].constraint_name == "vietnamese_tone_style"
+
+    wrong_new = verify_instruction_following(
+        old_text, IFEvalConstraintSpec(vietnamese_tone_style="new")
+    )
+    assert not wrong_new.passed
+    assert wrong_new.violations[0].constraint_name == "vietnamese_tone_style"
+
+    assert verify_instruction_following(
+        exclusions, IFEvalConstraintSpec(vietnamese_tone_style="old")
+    ).passed
+    assert verify_instruction_following(
+        exclusions, IFEvalConstraintSpec(vietnamese_tone_style="new")
+    ).passed
+
+
+def test_ifeval_mixed_script_homoglyphs_and_zero_width_chars():
+    spoofed = "h\u043eà bình"
+    fail_homoglyph = verify_instruction_following(
+        spoofed, IFEvalConstraintSpec(forbid_mixed_script_homoglyphs=True)
+    )
+    assert not fail_homoglyph.passed
+    assert fail_homoglyph.violations[0].constraint_name == "mixed_script_homoglyphs"
+
+    clean_multi_script = "Hệ số \u03b1 và тест với từ 漢字."
+    assert verify_instruction_following(
+        clean_multi_script, IFEvalConstraintSpec(forbid_mixed_script_homoglyphs=True)
+    ).passed
+
+    nfd_clean = unicodedata.normalize("NFD", "Đà Nẵng")
+    assert verify_instruction_following(
+        nfd_clean,
+        IFEvalConstraintSpec(require_unicode_nfc=False, forbid_mixed_script_homoglyphs=True),
+    ).passed
+
+    invisible = "Xin\u200b chào\ufeff!"
+    fail_zw = verify_instruction_following(
+        invisible, IFEvalConstraintSpec(forbid_zero_width_chars=True)
+    )
+    assert not fail_zw.passed
+    assert fail_zw.violations[0].constraint_name == "zero_width_chars"
+    assert "U+200B" in fail_zw.violations[0].actual
+    assert "U+FEFF" in fail_zw.violations[0].actual
+
+    assert verify_instruction_following(
+        "Xin chào!", IFEvalConstraintSpec(forbid_zero_width_chars=True)
+    ).passed
