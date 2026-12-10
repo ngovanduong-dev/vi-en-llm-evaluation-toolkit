@@ -85,6 +85,7 @@ def _load_typed_jsonl(
     model: type[_ModelT],
     *,
     collect_records: bool,
+    allow_empty: bool = True,
 ) -> _TypedJsonlValidationResult[_ModelT]:
     """Validate JSONL, retaining typed records only when requested."""
     file_path = Path(path)
@@ -132,7 +133,7 @@ def _load_typed_jsonl(
                 issues.extend(_schema_issue(line_number, error) for error in exc.errors())
                 continue
 
-            record_id = payload["id"]
+            record_id = str(record.model_dump(include={"id"})["id"])
             if record_id in seen_ids:
                 issues.append(
                     ValidationIssue(
@@ -149,6 +150,15 @@ def _load_typed_jsonl(
                 records.append(record)
             valid_records += 1
 
+    if not allow_empty and total_lines == 0:
+        issues.append(
+            ValidationIssue(
+                line_number=0,
+                code="empty_file",
+                message="JSONL file contains no records",
+            )
+        )
+
     return _TypedJsonlValidationResult(
         validation=JsonlValidationResult(
             file_path=str(file_path),
@@ -161,7 +171,12 @@ def _load_typed_jsonl(
     )
 
 
-def validate_jsonl(path: str | Path, schema_name: str = "evaluation") -> JsonlValidationResult:
+def validate_jsonl(
+    path: str | Path,
+    schema_name: str = "evaluation",
+    *,
+    allow_empty: bool = True,
+) -> JsonlValidationResult:
     """Validate JSON transport, registered schema, and duplicate record IDs.
 
     Blank physical lines are invalid. File and UTF-8 decoding failures propagate
@@ -173,7 +188,11 @@ def validate_jsonl(path: str | Path, schema_name: str = "evaluation") -> JsonlVa
         raise ValueError(f"Unknown schema '{schema_name}'. Expected one of: {allowed}")
 
     return _load_typed_jsonl(
-        path, schema_name, SCHEMA_REGISTRY[schema_name], collect_records=False
+        path,
+        schema_name,
+        SCHEMA_REGISTRY[schema_name],
+        collect_records=False,
+        allow_empty=allow_empty,
     ).validation
 
 
@@ -191,7 +210,8 @@ def format_validation_result(result: JsonlValidationResult) -> str:
         lines.append("Issues:")
         for issue in result.issues:
             field = f" [{issue.field}]" if issue.field else ""
-            lines.append(f"- line {issue.line_number}: {issue.code}{field}: {issue.message}")
+            location = f"line {issue.line_number}" if issue.line_number > 0 else "file"
+            lines.append(f"- {location}: {issue.code}{field}: {issue.message}")
 
     return "\n".join(lines)
 
@@ -208,6 +228,11 @@ def create_argument_parser() -> argparse.ArgumentParser:
         help="Schema to validate against.",
     )
     parser.add_argument("--json", action="store_true", help="Print machine-readable JSON output.")
+    parser.add_argument(
+        "--non-empty",
+        action="store_true",
+        help="Fail validation when the JSONL file has zero lines.",
+    )
     return parser
 
 
@@ -216,7 +241,7 @@ def main(argv: list[str] | None = None) -> int:
 
     args = create_argument_parser().parse_args(argv)
     try:
-        result = validate_jsonl(args.path, schema_name=args.schema)
+        result = validate_jsonl(args.path, schema_name=args.schema, allow_empty=not args.non_empty)
     except (OSError, UnicodeDecodeError) as exc:
         code = "invalid_utf8" if isinstance(exc, UnicodeDecodeError) else "file_read_error"
         message = (
