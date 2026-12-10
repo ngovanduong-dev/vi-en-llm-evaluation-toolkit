@@ -18,7 +18,11 @@ Save the following as `constraints.json`:
   "forbidden_phrases": ["unsupported claim"],
   "require_markdown_table": false,
   "require_valid_json_block": false,
-  "required_json_keys": []
+  "required_json_keys": [],
+  "word_count_mode": "unicode_word",
+  "vietnamese_tone_style": null,
+  "forbid_mixed_script_homoglyphs": false,
+  "forbid_zero_width_chars": false
 }
 ```
 
@@ -33,13 +37,34 @@ forbidden phrases use case-folded substring matching, not whole-word matching.
 An NFD response can therefore fail normalization while still satisfying a
 Vietnamese keyword constraint.
 
-Word count is the number of Unicode `\b\w+\b` matches in normalized text,
-including code and punctuation-delimited tokens. This is not Vietnamese lexical
-segmentation: `Đà Nẵng` counts as two tokens. Bullets are nonempty lines beginning
-with `-`, `*`, `+`, `•`, or a number followed by `.` or `)`. Complete triple-backtick
-fences are excluded from bullet and table checks. This intentionally supports a
-small Markdown subset; nested fence variants, escaped table pipes, and full
-CommonMark parsing are outside its contract.
+`word_count_mode` defaults to `"unicode_word"` (Unicode `\b\w+\b` matches,
+including code and punctuation-delimited tokens — `Đà Nẵng` counts as two
+tokens). `"hyphen_preserving"` keeps hyphenated or apostrophe-joined tokens such
+as `vi-en` as one count, and `"whitespace_syllable"` counts whitespace-delimited
+chunks that contain at least one alphanumeric character; neither performs
+dictionary-based Vietnamese compound-word segmentation. Bullets are nonempty lines
+beginning with `-`, `*`, `+`, `•`, or a number followed by `.` or `)`. Complete
+triple-backtick fences are stripped in a single linear pass before bullet,
+table, tone-style, and mixed-script prose checks (with a blank line preserved at
+each stripped block so neighboring lines cannot fuse). Unclosed fences remain
+part of the outer text. This intentionally supports a small Markdown subset;
+nested fence variants, escaped table pipes, and full CommonMark parsing are
+outside its contract.
+
+Three optional Vietnamese and text-hygiene checks run on code-stripped NFC prose
+(or raw text for invisible characters):
+
+- `vietnamese_tone_style`: `"old"`, `"new"`, or `"consistent"` checks tone
+  placement on open `oa`, `oe`, and `uy` syllables (e.g., `hòa`/`thủy` vs
+  `hoà`/`thuỷ`). Words starting with `qu` (`quý`, `quà`) and closed syllables
+  (`toán`, `ngoài`, `chuyển`) are excluded so they do not false-positive.
+- `forbid_mixed_script_homoglyphs`: flags single alphabetic tokens that mix
+  `LATIN` characters with `CYRILLIC` or `GREEK` letters (for example Cyrillic
+  `о` inside a Vietnamese word), while leaving standalone Greek symbols or
+  standalone Cyrillic words untouched.
+- `forbid_zero_width_chars`: rejects invisible zero-width and soft-hyphen code
+  points (`U+200B`, `U+200C`, `U+200D`, `U+2060`, `U+FEFF`, `U+00AD`) anywhere
+  in the raw response.
 
 A table needs a nonempty header and an immediately following separator with
 matching column counts and at least one pipe. Separator cells contain at least

@@ -2,9 +2,21 @@ from __future__ import annotations
 
 import math
 from collections import Counter
+from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
+
+@dataclass(frozen=True)
+class _CohensKappaCore:
+    sample_size: int
+    agreements: int
+    observed_agreement: float | None
+    expected_agreement: float | None
+    kappa: float | None
+    undefined_reason: str | None
 
 
 class CohensKappaReport(BaseModel):
@@ -83,6 +95,39 @@ def _interpret_landis_koch(
     return "almost_perfect"
 
 
+def _compute_cohens_kappa_core(
+    rater_a_labels: Sequence[str],
+    rater_b_labels: Sequence[str],
+) -> _CohensKappaCore:
+    if len(rater_a_labels) != len(rater_b_labels):
+        raise ValueError("Both label sequences must have identical length.")
+    n = len(rater_a_labels)
+    if n == 0:
+        return _CohensKappaCore(
+            sample_size=0,
+            agreements=0,
+            observed_agreement=None,
+            expected_agreement=None,
+            kappa=None,
+            undefined_reason="no_matched_pairs",
+        )
+
+    matches = sum(a == b for a, b in zip(rater_a_labels, rater_b_labels, strict=True))
+    counts_a, counts_b = Counter(rater_a_labels), Counter(rater_b_labels)
+    expected_numerator = sum(count * counts_b[cat] for cat, count in counts_a.items())
+    # Integer arithmetic identifies degenerate marginals without float cancellation.
+    denominator = n * n - expected_numerator
+    kappa = (n * matches - expected_numerator) / denominator if denominator else None
+    return _CohensKappaCore(
+        sample_size=n,
+        agreements=matches,
+        observed_agreement=matches / n,
+        expected_agreement=expected_numerator / (n * n),
+        kappa=kappa,
+        undefined_reason="expected_agreement_is_one" if kappa is None else None,
+    )
+
+
 def compute_cohens_kappa(
     rater_a_labels: tuple[str, ...] | list[str],
     rater_b_labels: tuple[str, ...] | list[str],
@@ -90,25 +135,18 @@ def compute_cohens_kappa(
 ) -> CohensKappaReport:
     """Compute Cohen's Kappa coefficient for two aligned sequences of categorical labels."""
     _validate_threshold(production_threshold)
-    if len(rater_a_labels) != len(rater_b_labels):
-        raise ValueError("Both label sequences must have identical length.")
-    n = len(rater_a_labels)
-    if n == 0:
+    core = _compute_cohens_kappa_core(rater_a_labels, rater_b_labels)
+    if core.sample_size == 0 or core.observed_agreement is None or core.expected_agreement is None:
         raise ValueError("Label sequences must not be empty.")
 
-    matches = sum(a == b for a, b in zip(rater_a_labels, rater_b_labels, strict=True))
-    counts_a, counts_b = Counter(rater_a_labels), Counter(rater_b_labels)
-    expected_numerator = sum(count * counts_b[cat] for cat, count in counts_a.items())
-    denominator = n * n - expected_numerator
-    kappa = (n * matches - expected_numerator) / denominator if denominator else None
     return CohensKappaReport(
-        sample_size=n,
-        observed_agreement=matches / n,
-        expected_agreement=expected_numerator / (n * n),
-        kappa=kappa,
-        undefined_reason="expected_agreement_is_one" if kappa is None else None,
-        interpretation_band=_interpret_landis_koch(kappa) if kappa is not None else None,
-        passes_production_threshold=kappa is not None and kappa >= production_threshold,
+        sample_size=core.sample_size,
+        observed_agreement=core.observed_agreement,
+        expected_agreement=core.expected_agreement,
+        kappa=core.kappa,
+        undefined_reason=core.undefined_reason,
+        interpretation_band=_interpret_landis_koch(core.kappa) if core.kappa is not None else None,
+        passes_production_threshold=(core.kappa is not None and core.kappa >= production_threshold),
     )
 
 

@@ -528,3 +528,27 @@ def test_bundled_example_matches_documented_arithmetic():
     assert comparison["coverage"]["neither_pair_ids"] == ["pair-9"]
     assert comparison["winner_agreement"]["confusion_matrix"] == [[2, 1, 0], [0, 1, 0], [1, 0, 1]]
     assert comparison["winner_agreement"]["cohens_kappa"] == pytest.approx(11 / 23)
+
+
+def test_bundled_example_agreement_matches_standalone_cohens_kappa():
+    from vi_en_eval.calibration import compute_cohens_kappa
+
+    folder = Path("data/agreement_example")
+    result = compare_technical_evaluations(
+        folder / "prompts.jsonl",
+        folder / "response_pairs.jsonl",
+        folder / "evaluations_a.jsonl",
+        folder / "evaluations_b.jsonl",
+    )
+    comparison = result.comparison
+    assert comparison is not None
+    matched = comparison["matched_evaluations"]
+    standalone = compute_cohens_kappa(
+        [row["winner_a"] for row in matched],
+        [row["winner_b"] for row in matched],
+    )
+    winner = comparison["winner_agreement"]
+    assert winner["observed_agreement"] == standalone.observed_agreement
+    assert winner["expected_agreement"] == standalone.expected_agreement
+    assert winner["cohens_kappa"] == pytest.approx(standalone.kappa)
+    assert winner["kappa_undefined_reason"] == standalone.undefined_reason

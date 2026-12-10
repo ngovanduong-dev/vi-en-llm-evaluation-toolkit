@@ -78,11 +78,13 @@ vi-en-grade fleiss --ratings multi_ratings.json
 vi-en-grade swap-bias --pairs swaps.json
 ```
 
-IFEval checks NFC/NFD normalization, lexical constraints, word and bullet counts,
-Markdown tables, and JSON payloads. Reports include English rationales tied to
-observed violations. The AST gate detects restricted references, missing type
-annotations, mutable defaults, and bare exception handlers, and reports a
-documented branch complexity estimate.
+IFEval checks NFC/NFD normalization, word/syllable counts (`unicode_word`,
+`hyphen_preserving`, `whitespace_syllable`), lexical constraints, bullet counts,
+Markdown tables, JSON payloads, Vietnamese open-syllable tone-style consistency
+(`hòa`/`hoà`), mixed-script homoglyphs, and zero-width characters. Reports
+include English rationales tied to observed violations. The AST gate detects
+restricted references, missing type annotations, mutable defaults, and bare
+exception handlers, and reports a documented branch complexity estimate.
 
 Code comparison uses a separate `python -I -B` process, a clean environment,
 bounded captured output, and a configurable timeout. This is **not an OS sandbox**;
@@ -103,7 +105,8 @@ vi-en-eval data/sample_responses.jsonl --schema response
 vi-en-eval data/sample_evaluations.jsonl --schema evaluation
 ```
 
-Return a machine-readable validation result:
+Return a machine-readable validation result (add `--non-empty` to reject
+zero-line files):
 
 ```bash
 vi-en-eval data/sample_evaluations.jsonl --schema evaluation --json

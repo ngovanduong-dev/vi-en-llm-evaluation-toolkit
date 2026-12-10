@@ -7,8 +7,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from pydantic import BaseModel, field_validator
 
-from vi_en_eval.jsonl_validator import main, validate_jsonl
+from vi_en_eval.jsonl_validator import _load_typed_jsonl, main, validate_jsonl
 from vi_en_eval.schemas import ResponsePairRecord
 
 
@@ -339,3 +340,40 @@ def test_file_reports_coercible_scores_as_schema_errors(tmp_path, score):
     assert [(issue.code, issue.field) for issue in result.issues] == [
         ("schema_validation_error", "rubric_scores.correctness")
     ]
+
+
+def test_empty_file_allowed_by_default_and_rejected_with_non_empty(tmp_path, capsys):
+    path = tmp_path / "empty.jsonl"
+    path.write_text("", encoding="utf-8")
+
+    default_result = validate_jsonl(path)
+    assert default_result.is_valid
+    assert default_result.total_lines == 0
+
+    strict_result = validate_jsonl(path, allow_empty=False)
+    assert not strict_result.is_valid
+    assert [(i.line_number, i.code) for i in strict_result.issues] == [(0, "empty_file")]
+
+    assert main([str(path), "--non-empty"]) == 1
+    assert "- file: empty_file:" in capsys.readouterr().out
+
+    assert main([str(path), "--non-empty", "--json"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert not payload["is_valid"]
+    assert payload["issues"][0]["code"] == "empty_file"
+
+
+def test_loader_uses_validated_record_id_over_raw_payload(tmp_path):
+    class NormalizedIdModel(BaseModel):
+        id: str
+
+        @field_validator("id", mode="before")
+        @classmethod
+        def strip_id(cls, value: str) -> str:
+            return value.strip()
+
+    path = write_jsonl(tmp_path / "normalized_ids.jsonl", [{"id": "item-1"}, {"id": " item-1 "}])
+    loaded = _load_typed_jsonl(path, "custom", NormalizedIdModel, collect_records=True)
+    assert not loaded.validation.is_valid
+    assert [(i.line_number, i.code) for i in loaded.validation.issues] == [(2, "duplicate_id")]
+    assert [record.id for record in loaded.records] == ["item-1"]
